@@ -8,6 +8,7 @@ module Hasql.Comms.ResultDecoder
 
     -- * Extractors
     columnOids,
+    serverDiagnostic,
 
     -- * Constructors
 
@@ -135,13 +136,37 @@ serverError =
     position <-
       parsePosition <$> Pq.resultErrorField result Pq.DiagStatementPosition
     pure $ Left $ ServerError code message detail hint position
-  where
-    parsePosition = \case
-      Nothing -> Nothing
-      Just pos ->
-        case Attoparsec.parseOnly (Attoparsec.decimal <* Attoparsec.endOfInput) pos of
-          Right pos -> Just pos
-          _ -> Nothing
+
+-- | The genuine server error report a result carries, if any.
+--
+-- A result qualifies only when it carries a nonempty SQLSTATE. Both libpq
+-- and the native adapter manufacture fatal-looking results with no
+-- diagnostic fields when a connection dies locally, and those must not pass
+-- for the server's word: provenance is decided by the SQLSTATE, not by the
+-- result's status or its message text.
+serverDiagnostic :: Pq.Result -> IO (Maybe Error)
+serverDiagnostic result = do
+  code <- Pq.resultErrorField result Pq.DiagSqlstate
+  case code of
+    Just code | not (ByteString.null code) -> do
+      message <-
+        fold <$> Pq.resultErrorField result Pq.DiagMessagePrimary
+      detail <-
+        Pq.resultErrorField result Pq.DiagMessageDetail
+      hint <-
+        Pq.resultErrorField result Pq.DiagMessageHint
+      position <-
+        parsePosition <$> Pq.resultErrorField result Pq.DiagStatementPosition
+      pure (Just (ServerError code message detail hint position))
+    _ -> pure Nothing
+
+parsePosition :: Maybe ByteString -> Maybe Int
+parsePosition = \case
+  Nothing -> Nothing
+  Just pos ->
+    case Attoparsec.parseOnly (Attoparsec.decimal <* Attoparsec.endOfInput) pos of
+      Right pos -> Just pos
+      _ -> Nothing
 
 -- | Get the OIDs of all columns in the current result.
 {-# INLINE columnOids #-}

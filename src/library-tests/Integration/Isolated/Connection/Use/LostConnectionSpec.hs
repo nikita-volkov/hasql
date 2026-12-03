@@ -14,6 +14,14 @@
 -- 'Errors.SessionUseError', because pools discard a connection only on
 -- 'Errors.ConnectionUseError' and otherwise keep handing out the dead one.
 --
+-- The payload records where the diagnostic came from. A genuine server
+-- @FATAL@ - the @57P01@ announcing @pg_terminate_backend@ - surfaces as
+-- 'Errors.ServerConnectionError' with its SQLSTATE intact. A silent close
+-- and the crash shutdown's notice-only @57P02@ (a notice never reaches the
+-- receive) surface as 'Errors.LocalConnectionError' with no SQLSTATE. A
+-- further use of the spent handle reports a generic local-only error rather
+-- than replaying the original diagnostic.
+--
 -- The connection dies *between* two sessions, so the next session's send
 -- still succeeds (the bytes land in the kernel buffer) and the failure only
 -- shows up on receive. A reset (RST) would instead make the send fail, which
@@ -69,7 +77,7 @@ spec =
 
 byWay :: SpecWith Scripts.ScopeParams
 byWay =
-  for_ ways \Way {name, withKillableConnection} ->
+  for_ ways \Way {name, withKillableConnection, announcedSqlState} ->
     describe name do
       for_ operations \Operation {name, warmUp, session} ->
         it name \config ->
@@ -78,16 +86,17 @@ byWay =
             warmUpResult `shouldBe` Right ()
             kill
             outcome <- useWithinBounds connection session
-            shouldBeConnectionFatal outcome
+            shouldBeConnectionFatal announcedSqlState outcome
 
       -- The first use has received whatever the server announced, so the
-      -- further one has nothing left to report but the spent handle.
+      -- further one reports the spent handle generically, replaying no
+      -- diagnostic.
       it "Reports a further use of the same handle as a lost connection too" \config ->
         withKillableConnection config \connection kill -> do
           kill
           _ <- useWithinBounds connection (void (Session.statement () selectOne))
           outcome <- useWithinBounds connection (void (Session.statement () selectOne))
-          shouldBeConnectionFatal outcome
+          shouldBeConnectionFatal Nothing outcome
 
 -- | A way for the connection to die between two sessions.
 data Way = Way
@@ -97,7 +106,10 @@ data Way = Way
     withKillableConnection ::
       Scripts.ScopeParams ->
       (Connection.Connection -> IO () -> IO ()) ->
-      IO ()
+      IO (),
+    -- | The SQLSTATE the server announces the termination with in an error
+    -- result, if it does.
+    announcedSqlState :: Maybe Text
   }
 
 ways :: [Way]
@@ -107,7 +119,8 @@ ways =
         withKillableConnection = \(adapter, host, port) action ->
           withSeveringProxy host port \proxyPort sever _ ->
             withVictimConnection (adapter, "127.0.0.1", proxyPort) \connection ->
-              action connection sever
+              action connection sever,
+        announcedSqlState = Nothing
       },
     Way
       { name = "Server-announced termination",
@@ -122,7 +135,9 @@ ways =
           withSeveringProxy host port \proxyPort _ _ ->
             withVictimConnection (adapter, "127.0.0.1", proxyPort) \victim -> do
               pid <- run victim (Session.statement () selectBackendPid)
-              action victim (terminateBackend config pid)
+              action victim (terminateBackend config pid),
+        -- admin_shutdown, which pg_terminate_backend makes the backend send.
+        announcedSqlState = Just "57P01"
       },
     Way
       { name = "Crash shutdown",
@@ -141,7 +156,8 @@ ways =
                     crashAnotherBackend config
                     awaitUpstreamClosed
             )
-            (awaitRecovery config)
+            (awaitRecovery config),
+        announcedSqlState = Nothing
       }
   ]
   where
@@ -302,7 +318,7 @@ midOperation =
     it "Statement whose backend terminates itself" \config ->
       withVictimConnection config \connection -> do
         outcome <- useWithinBounds connection (void (Session.statement () terminateOwnBackend))
-        shouldBeConnectionFatal outcome
+        shouldBeConnectionFatal (Just "57P01") outcome
 
     it "Script with a successful statement before the backend terminates itself" \config ->
       -- The first statement's result is decoded successfully and the loss is
@@ -315,7 +331,7 @@ midOperation =
           useWithinBounds
             connection
             (Session.script "select 1; select pg_terminate_backend(pg_backend_pid())")
-        shouldBeConnectionFatal outcome
+        shouldBeConnectionFatal (Just "57P01") outcome
 
     it "Pipeline whose first statement terminates the backend" \config ->
       -- The termination is announced with a genuine FATAL result, while the
@@ -334,7 +350,7 @@ midOperation =
                     )
                 )
             )
-        shouldBeConnectionFatal outcome
+        shouldBeConnectionFatal (Just "57P01") outcome
 
 terminateOwnBackend :: Statement.Statement () Bool
 terminateOwnBackend =
@@ -369,15 +385,33 @@ useWithinBounds connection session =
 
 -- | Fails with the full actual outcome, so that a red run records the
 -- misclassification it observed.
-shouldBeConnectionFatal :: Outcome -> Expectation
-shouldBeConnectionFatal = \case
-  ReturnedOutcome (Left (Errors.ConnectionUseError _)) ->
-    pure ()
+--
+-- The expected SQLSTATE also decides the expected payload variant: a
+-- genuinely announced diagnostic must arrive as
+-- 'Errors.ServerConnectionError', everything else as
+-- 'Errors.LocalConnectionError'.
+shouldBeConnectionFatal :: Maybe Text -> Outcome -> Expectation
+shouldBeConnectionFatal expectedSqlState = \case
+  ReturnedOutcome (Left (Errors.ConnectionUseError connectionError)) -> do
+    Errors.toSqlState connectionError `shouldBe` expectedSqlState
+    case (expectedSqlState, connectionError) of
+      (Just _, Errors.ServerConnectionError _) -> pure ()
+      (Nothing, Errors.LocalConnectionError _) -> pure ()
+      _ ->
+        expectationFailure
+          ( mconcat
+              [ "Expected the payload variant matching SQLSTATE ",
+                show expectedSqlState,
+                ", got: ",
+                show connectionError
+              ]
+          )
   actual ->
     expectationFailure
       ( mconcat
-          [ "Expected: ReturnedOutcome (Left (ConnectionUseError _))\n",
-            "     Got: ",
+          [ "Expected: ReturnedOutcome (Left (ConnectionUseError _)) with SQLSTATE ",
+            show expectedSqlState,
+            "\n     Got: ",
             show actual
           ]
       )

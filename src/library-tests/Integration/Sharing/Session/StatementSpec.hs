@@ -65,8 +65,10 @@ spec = do
 
     it "reports a statement that genuinely returned no rows as a row-count mismatch, not a lost connection" \config -> do
       -- The server answering with zero rows and the socket going away both
-      -- reach `use` through the same absence of a result, and only an
-      -- internal flag tells them apart (see `Hasql.Comms.Recv.NoResultsError`).
+      -- reach `use` through the same absence of a result, and only the
+      -- connection status observed after the receive tells them apart: a bad
+      -- status is a `Hasql.Comms.Recv.ConnectionLostError`, an intact
+      -- connection with no result is a `Hasql.Comms.Recv.NoResultsError`.
       -- Getting this wrong either way is a real hazard: reporting a genuine
       -- empty result as `ConnectionUseError` would have pools discard a
       -- perfectly good connection, and reporting a dropped socket as this

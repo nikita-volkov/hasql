@@ -11,6 +11,10 @@
 
   Pattern matches, constructions and `Session.onLibpqConnection` callbacks that build the error themselves need updating. Part of the fix for [#341](https://github.com/nikita-volkov/hasql/issues/341).
 
+## Fixes
+
+- A connection lost before or during a receive is now reported as `ConnectionUseError` across every operation shape: statements (unprepared, prepared, cached), pipelines, scripts and the type-info lookup behind named types. It used to surface as a catchable `SessionUseError` whenever the driver returned an error result for the loss, which made connection pools keep handing out the dead connection. When the server announced the termination with a genuine diagnostic (`57P01` from `pg_terminate_backend`), that diagnostic is preserved as `ServerConnectionError` and `toSqlState` returns its code; silent closes and notice-only announcements (AWS Aurora's crash-shutdown `57P02`) are `LocalConnectionError` with `toSqlState = Nothing`. A use that decoded results successfully but ends with the connection gone is still conservatively reported as `ConnectionUseError`, with the results discarded. Fixes [#341](https://github.com/nikita-volkov/hasql/issues/341).
+
 # v2.1.0.0
 
 ## Breaking

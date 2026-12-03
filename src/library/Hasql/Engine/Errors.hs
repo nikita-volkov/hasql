@@ -441,30 +441,30 @@ fromRecvError = \case
             parameters
             prepared
             (fromStatementResultError resultError)
-  Hasql.Comms.Recv.NoResultsError tag connectionLost details ->
-    if connectionLost
-      then -- The results are not late, they are never coming: the socket is
-      -- gone. Reporting this as a row-count mismatch would describe a
-      -- dropped connection as a statement that returned nothing, and
-      -- leave pools reusing a connection that no longer exists.
-        ConnectionUseError (LocalConnectionError (maybe "" decodeUtf8Lenient details))
-      else case tag of
-        Nothing ->
-          (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
-            [ "Unexpectedly got no results in an operation not associated with any statement. ",
-              "This indicates a bug in Hasql or the server misbehaving. ",
-              "Details: ",
-              TextBuilder.string (show details)
-            ]
-        Just (totalStatements, statementIndex, sql, parameters, prepared) ->
-          SessionUseError
-            $ StatementSessionError
-              totalStatements
-              statementIndex
-              (decodeUtf8Lenient sql)
-              parameters
-              prepared
-              (UnexpectedRowCountStatementError 1 1 0)
+  Hasql.Comms.Recv.NoResultsError tag details ->
+    case tag of
+      Nothing ->
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
+          [ "Unexpectedly got no results in an operation not associated with any statement. ",
+            "This indicates a bug in Hasql or the server misbehaving. ",
+            "Details: ",
+            TextBuilder.string (show details)
+          ]
+      Just (totalStatements, statementIndex, sql, parameters, prepared) ->
+        SessionUseError
+          $ StatementSessionError
+            totalStatements
+            statementIndex
+            (decodeUtf8Lenient sql)
+            parameters
+            prepared
+            (UnexpectedRowCountStatementError 1 1 0)
+  -- The connection died before or while the results arrived, so nothing
+  -- earlier in the same receive stays a recoverable error: pools discard
+  -- the connection only on 'ConnectionUseError', and reporting the loss as
+  -- anything else keeps the dead connection in circulation.
+  Hasql.Comms.Recv.ConnectionLostError _ diagnostic details ->
+    ConnectionUseError (toConnectionError diagnostic details)
   Hasql.Comms.Recv.TooManyResultsError tag actual ->
     case tag of
       Nothing ->
@@ -572,17 +572,20 @@ fromRecvErrorInScript scriptSql = \case
             ": ",
             TextBuilder.string (show rowError)
           ]
-  Hasql.Comms.Recv.NoResultsError _ connectionLost details ->
-    if connectionLost
-      then ConnectionUseError (LocalConnectionError (maybe "" decodeUtf8Lenient details))
-      else
-        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
-          [ "Got no results in script.",
-            " This indicates a bug in Hasql or the server misbehaving.",
-            details
-              & filter (/= "")
-              & foldMap (mappend " Details: " . TextBuilder.text . decodeUtf8Lenient)
-          ]
+  Hasql.Comms.Recv.NoResultsError _ details ->
+    (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
+      [ "Got no results in script.",
+        " This indicates a bug in Hasql or the server misbehaving.",
+        details
+          & filter (/= "")
+          & foldMap (mappend " Details: " . TextBuilder.text . decodeUtf8Lenient)
+      ]
+  -- The connection died before or while the results arrived, so nothing
+  -- earlier in the same receive stays a recoverable error: pools discard
+  -- the connection only on 'ConnectionUseError', and reporting the loss as
+  -- anything else keeps the dead connection in circulation.
+  Hasql.Comms.Recv.ConnectionLostError _ diagnostic details ->
+    ConnectionUseError (toConnectionError diagnostic details)
   Hasql.Comms.Recv.TooManyResultsError _ actual ->
     (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
       [ "Got too many results in script. ",
@@ -590,3 +593,22 @@ fromRecvErrorInScript scriptSql = \case
         "Amount: ",
         TextBuilder.decimal actual
       ]
+
+-- | Classify a connection loss onto the public payload: a genuine server
+-- diagnostic becomes 'ServerConnectionError', anything else - a synthetic
+-- result the driver manufactured for the loss, a bare EOF, a refused send -
+-- is 'LocalConnectionError' with the most useful local text available.
+toConnectionError :: Maybe Hasql.Comms.ResultDecoder.Error -> Maybe ByteString -> ConnectionError
+toConnectionError diagnostic details =
+  case diagnostic of
+    Just (Hasql.Comms.ResultDecoder.ServerError code message detail hint position) ->
+      ServerConnectionError
+        ( ServerError
+            (decodeUtf8Lenient code)
+            (decodeUtf8Lenient message)
+            (fmap decodeUtf8Lenient detail)
+            (fmap decodeUtf8Lenient hint)
+            position
+        )
+    _ ->
+      LocalConnectionError (maybe "" decodeUtf8Lenient details)

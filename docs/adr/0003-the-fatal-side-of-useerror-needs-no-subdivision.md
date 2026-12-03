@@ -6,6 +6,12 @@
 > a genuine server diagnostic). That split carries no retryability or catchability verdict -
 > the axis this document rejected stays rejected; what changed is only that a SQLSTATE the server
 > actually reported now survives structurally instead of being flattened into prose.
+>
+> The connection-loss classification ADR 0006 ships also absorbs `Recv.NoResultsError`'s
+> connection-lost flag, which the "What survives the deletion" section below defends: a bad
+> connection status after the receive is now its own receive outcome (`ConnectionLostError`),
+> decided before result contents are consulted, so the no-results error no longer needs to
+> carry the distinction.
 
 `UseError`'s two fatal constructors, `ConnectionUseError` and `DriverUseError`, merge into one.
 `isTransient` is deleted from `IsError`, on every instance, with no replacement. Both changes
