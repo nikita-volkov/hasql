@@ -19,6 +19,7 @@ module Hasql.Errors
 
     -- * Use errors
     UseError (..),
+    ConnectionError (..),
 
     -- * Session errors
     SessionError (..),
@@ -248,19 +249,36 @@ instance IsError SessionError where
     ScriptSessionError _ serverError -> toSqlState serverError
     MissingTypesSessionError {} -> Nothing
 
+instance IsError ConnectionError where
+  toMessage = \case
+    LocalConnectionError {} ->
+      "Connection error"
+    ServerConnectionError err ->
+      toMessage err
+
+  toDetails = \case
+    LocalConnectionError reason ->
+      [("reason", reason)]
+    ServerConnectionError err ->
+      toDetails err
+
+  toSqlState = \case
+    LocalConnectionError {} -> Nothing
+    ServerConnectionError err -> toSqlState err
+
 instance IsError UseError where
   toMessage = \case
     SessionUseError err ->
       toMessage err
-    ConnectionUseError {} ->
-      "Connection error"
+    ConnectionUseError err ->
+      toMessage err
 
   toDetails = \case
     SessionUseError err ->
       toDetails err
-    ConnectionUseError reason ->
-      [("reason", reason)]
+    ConnectionUseError err ->
+      toDetails err
 
   toSqlState = \case
     SessionUseError err -> toSqlState err
-    ConnectionUseError {} -> Nothing
+    ConnectionUseError err -> toSqlState err

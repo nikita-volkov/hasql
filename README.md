@@ -111,10 +111,12 @@ case result of
   -- The session failed, the connection is still live and reusable.
   Left (Errors.SessionUseError err) -> ...
   -- The connection is gone. Hasql has already closed it.
-  Left (Errors.ConnectionUseError reason) -> ...
+  Left (Errors.ConnectionUseError err) -> ...
 ```
 
 A `ConnectionUseError` means the handle is spent. Hasql finished the connection before returning, so every later `use` on it reports the same error and `release` is a no-op. Pools must discard it rather than return it. A `SessionUseError` carries a `SessionError` and leaves the connection untouched.
+
+The `ConnectionError` payload of a `ConnectionUseError` says where the diagnostic came from. A `ServerConnectionError` carries the full `ServerError` the server announced before dying - a `FATAL` with SQLSTATE `57P01` in response to `pg_terminate_backend`, say - and `toSqlState` reports its code. A `LocalConnectionError` means the driver observed the death itself, with no server diagnostic to report: a dropped socket, a bare EOF, a refused send. Both mean the same thing operationally; the split carries no retryability verdict.
 
 All three types implement `IsError`, which renders a message and details for logging and exposes the server's SQLSTATE through `toSqlState` where one was reported.
 

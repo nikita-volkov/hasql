@@ -167,7 +167,9 @@ data UseError
     -- This covers every way 'Hasql.Connection.use' can lose the connection:
     -- a dropped socket, a request @libpq@ refused to send outright (e.g.
     -- more than 65535 parameters in one statement), an unexpected response
-    -- from the server, or a bug in Hasql. The reason text says which.
+    -- from the server, or a bug in Hasql. The 'ConnectionError' payload says
+    -- whether the server announced the failure or the driver observed it
+    -- locally.
     --
     -- 'Hasql.Connection.use' has finished the connection before returning
     -- this, so the 'Hasql.Connection.Connection' the session ran on is
@@ -180,11 +182,40 @@ data UseError
     -- than replacing it: the repair would have to push a Sync, which
     -- flushes and commits the very commands the failed session never got to
     -- complete. So this is reported uniformly rather than split by cause -
-    -- retry policy belongs to the caller, informed by the reason text and,
-    -- for server errors, 'Hasql.Errors.toSqlState'.
+    -- retry policy belongs to the caller, informed by the payload and,
+    -- where the server announced the failure, 'Hasql.Errors.toSqlState'.
     ConnectionUseError
+      ConnectionError
+  deriving stock (Show, Eq)
+
+-- |
+-- Details of a connection-fatal failure: the payload of
+-- 'ConnectionUseError'.
+--
+-- The two constructors record where the diagnostic came from, not how the
+-- failure should be treated. Both mean the same thing operationally - the
+-- connection is gone and the handle is spent - so the split carries no
+-- retryability or catchability verdict. It exists because a SQLSTATE is
+-- worth keeping when the server actually reported one, and inventing one
+-- when it did not would be a lie.
+data ConnectionError
+  = -- | The driver observed the connection's death locally: a dropped
+    -- socket, a request @libpq@ refused to send, an EOF with no server
+    -- diagnostic before it, a driver bug. Carries human-readable details
+    -- for logging.
+    --
+    -- 'Hasql.Errors.toSqlState' is always 'Nothing' for this constructor:
+    -- no server diagnostic was observed, so there is no SQLSTATE to report.
+    LocalConnectionError
       -- | Human-readable details about what went wrong.
       Text
+  | -- | The server announced the failure with a genuine error report before
+    -- the connection died - e.g. a @FATAL@ with SQLSTATE @57P01@ in
+    -- response to @pg_terminate_backend@.
+    --
+    -- 'Hasql.Errors.toSqlState' delegates to the carried 'ServerError'.
+    ServerConnectionError
+      ServerError
   deriving stock (Show, Eq)
 
 -- |
@@ -376,8 +407,12 @@ isPrepareCollision = \case
 -- repair would have to push a Sync, which flushes and commits the very
 -- commands the failed session never got to complete - so the connection is
 -- finished instead.
+--
+-- The failure is observed locally, on the way out, so the payload is always
+-- a 'LocalConnectionError': whatever the server thought of the request never
+-- made it back as a diagnostic.
 fromSendError :: Text -> UseError
-fromSendError = ConnectionUseError
+fromSendError = ConnectionUseError . LocalConnectionError
 
 fromRoundtripError :: Hasql.Comms.Roundtrip.Error tag -> UseError
 fromRoundtripError = \case
@@ -391,7 +426,7 @@ fromRecvError = \case
   Hasql.Comms.Recv.ResultError tag _resultOffset resultError ->
     case tag of
       Nothing ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Unexpected error in an operation not associated with any statement. ",
             "This indicates a bug in Hasql or the server misbehaving. ",
             "Error: ",
@@ -412,10 +447,10 @@ fromRecvError = \case
       -- gone. Reporting this as a row-count mismatch would describe a
       -- dropped connection as a statement that returned nothing, and
       -- leave pools reusing a connection that no longer exists.
-        ConnectionUseError (maybe "" decodeUtf8Lenient details)
+        ConnectionUseError (LocalConnectionError (maybe "" decodeUtf8Lenient details))
       else case tag of
         Nothing ->
-          (ConnectionUseError . TextBuilder.toText . mconcat)
+          (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
             [ "Unexpectedly got no results in an operation not associated with any statement. ",
               "This indicates a bug in Hasql or the server misbehaving. ",
               "Details: ",
@@ -433,7 +468,7 @@ fromRecvError = \case
   Hasql.Comms.Recv.TooManyResultsError tag actual ->
     case tag of
       Nothing ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Unexpectedly got too many results in an operation not associated with any statement. ",
             "This indicates a bug in Hasql or the server misbehaving. ",
             "Amount: ",
@@ -505,24 +540,24 @@ fromRecvErrorInScript scriptSql = \case
                 position
             )
       Hasql.Comms.ResultDecoder.UnexpectedResult msg ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Unexpected result in script: ",
             TextBuilder.text msg
           ]
       Hasql.Comms.ResultDecoder.UnexpectedRowCount actual ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Unexpected amount of rows in script: ",
             TextBuilder.decimal actual
           ]
       Hasql.Comms.ResultDecoder.UnexpectedColumnCount expected actual ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Unexpected amount of columns in script: expected ",
             TextBuilder.decimal expected,
             ", got ",
             TextBuilder.decimal actual
           ]
       Hasql.Comms.ResultDecoder.DecoderTypeMismatch colIdx expectedOid actualOid ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Decoder type mismatch in script: expected OID ",
             TextBuilder.string (show expectedOid),
             " at column ",
@@ -531,7 +566,7 @@ fromRecvErrorInScript scriptSql = \case
             TextBuilder.string (show actualOid)
           ]
       Hasql.Comms.ResultDecoder.RowError rowIndex rowError ->
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Row error in script at row ",
             TextBuilder.decimal rowIndex,
             ": ",
@@ -539,9 +574,9 @@ fromRecvErrorInScript scriptSql = \case
           ]
   Hasql.Comms.Recv.NoResultsError _ connectionLost details ->
     if connectionLost
-      then ConnectionUseError (maybe "" decodeUtf8Lenient details)
+      then ConnectionUseError (LocalConnectionError (maybe "" decodeUtf8Lenient details))
       else
-        (ConnectionUseError . TextBuilder.toText . mconcat)
+        (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
           [ "Got no results in script.",
             " This indicates a bug in Hasql or the server misbehaving.",
             details
@@ -549,7 +584,7 @@ fromRecvErrorInScript scriptSql = \case
               & foldMap (mappend " Details: " . TextBuilder.text . decodeUtf8Lenient)
           ]
   Hasql.Comms.Recv.TooManyResultsError _ actual ->
-    (ConnectionUseError . TextBuilder.toText . mconcat)
+    (ConnectionUseError . LocalConnectionError . TextBuilder.toText . mconcat)
       [ "Got too many results in script. ",
         "This indicates a bug in Hasql or the server misbehaving. ",
         "Amount: ",

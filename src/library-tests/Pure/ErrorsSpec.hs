@@ -263,29 +263,81 @@ spec = do
                      \  expectedMax: 1\n\
                      \  actual: 10"
 
+  describe "ConnectionError" do
+    describe "toMessage" do
+      it "renders LocalConnectionError" do
+        (Errors.toMessage (Errors.LocalConnectionError "connection lost"))
+          `shouldBe` "Connection error"
+
+      it "renders ServerConnectionError with the wrapped message" do
+        (Errors.toMessage (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing)))
+          `shouldBe` "Server error"
+
+    describe "toDetails" do
+      it "includes reason for LocalConnectionError" do
+        (Errors.toDetails (Errors.LocalConnectionError "connection lost"))
+          `shouldBe` [("reason", "connection lost")]
+
+      it "includes the wrapped server error's details for ServerConnectionError" do
+        (Errors.toDetails (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing)))
+          `shouldBe` [("code", "57P01"), ("message", "terminating connection due to administrator command")]
+
+    describe "toSqlState" do
+      it "is Nothing for LocalConnectionError" do
+        (Errors.toSqlState (Errors.LocalConnectionError "connection lost"))
+          `shouldBe` Nothing
+
+      it "delegates to the wrapped server error for ServerConnectionError" do
+        (Errors.toSqlState (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing)))
+          `shouldBe` Just "57P01"
+
+    describe "toDetailedText" do
+      it "renders LocalConnectionError with details" do
+        (Errors.toDetailedText (Errors.LocalConnectionError "connection lost"))
+          `shouldBe` "Connection error\n\
+                     \  reason: connection lost"
+
+      it "renders ServerConnectionError without duplicating the wrapped message" do
+        (Errors.toDetailedText (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing)))
+          `shouldBe` "Server error\n\
+                     \  code: 57P01\n\
+                     \  message: terminating connection due to administrator command"
+
   describe "UseError" do
     describe "toMessage" do
       it "renders SessionUseError with the wrapped message" do
         (Errors.toMessage (Errors.SessionUseError (Errors.StatementSessionError 1 0 "SELECT 1" [] True (Errors.UnexpectedRowCountStatementError 1 1 0))))
           `shouldBe` "Unexpected number of rows"
 
-      it "renders ConnectionUseError" do
-        (Errors.toMessage (Errors.ConnectionUseError "connection lost"))
+      it "renders ConnectionUseError with the local payload's message" do
+        (Errors.toMessage (Errors.ConnectionUseError (Errors.LocalConnectionError "connection lost")))
           `shouldBe` "Connection error"
 
+      it "renders ConnectionUseError with the server payload's message" do
+        (Errors.toMessage (Errors.ConnectionUseError (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing))))
+          `shouldBe` "Server error"
+
     describe "toDetails" do
-      it "includes reason for ConnectionUseError" do
-        (Errors.toDetails (Errors.ConnectionUseError "connection lost"))
+      it "includes reason for a locally observed ConnectionUseError" do
+        (Errors.toDetails (Errors.ConnectionUseError (Errors.LocalConnectionError "connection lost")))
           `shouldBe` [("reason", "connection lost")]
+
+      it "includes the server diagnostic for a server-announced ConnectionUseError" do
+        (Errors.toDetails (Errors.ConnectionUseError (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing))))
+          `shouldBe` [("code", "57P01"), ("message", "terminating connection due to administrator command")]
 
     describe "toSqlState" do
       it "digs the code out of a wrapped SessionUseError" do
         (Errors.toSqlState (Errors.SessionUseError (Errors.ScriptSessionError "DROP TABLE users" (Errors.ServerError "42P01" "relation does not exist" Nothing Nothing Nothing))))
           `shouldBe` Just "42P01"
 
-      it "is Nothing for ConnectionUseError" do
-        (Errors.toSqlState (Errors.ConnectionUseError "connection lost"))
+      it "is Nothing for a locally observed ConnectionUseError" do
+        (Errors.toSqlState (Errors.ConnectionUseError (Errors.LocalConnectionError "connection lost")))
           `shouldBe` Nothing
+
+      it "digs the code out of a server-announced ConnectionUseError" do
+        (Errors.toSqlState (Errors.ConnectionUseError (Errors.ServerConnectionError (Errors.ServerError "57P01" "terminating connection due to administrator command" Nothing Nothing Nothing))))
+          `shouldBe` Just "57P01"
 
   describe "toDetailedText with multiline values" do
     it "indents multiline detail values correctly" do

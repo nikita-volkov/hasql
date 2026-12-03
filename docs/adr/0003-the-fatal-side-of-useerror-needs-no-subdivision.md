@@ -1,5 +1,12 @@
 # The fatal side of `UseError` needs no subdivision
 
+> **See also [ADR 0006](0006-a-connection-fatal-error-reports-where-its-diagnostic-came-from.md)**
+>
+> ADR 0006 splits `ConnectionUseError`'s payload by diagnostic provenance (local observation vs.
+> a genuine server diagnostic). That split carries no retryability or catchability verdict -
+> the axis this document rejected stays rejected; what changed is only that a SQLSTATE the server
+> actually reported now survives structurally instead of being flattened into prose.
+
 `UseError`'s two fatal constructors, `ConnectionUseError` and `DriverUseError`, merge into one.
 `isTransient` is deleted from `IsError`, on every instance, with no replacement. Both changes
 share one root cause, so they are argued together rather than as two separate decisions.
