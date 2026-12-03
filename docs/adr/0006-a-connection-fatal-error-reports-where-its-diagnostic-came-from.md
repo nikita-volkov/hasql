@@ -60,6 +60,18 @@ observation of the original failure; replaying the original SQLSTATE would confl
 events and would require a terminal-reason store whose only reader is a caller who was already
 told.
 
+## Successful results do not soften the verdict
+
+A round trip that ends with the connection gone is `ConnectionUseError` even when its decoded
+results succeeded - a script whose first statement returned rows before the backend died is the
+canonical case. The results are discarded and the handle is finished, preserving the conservative
+contract of [ADR 0002](0002-narrowing-the-error-a-session-can-catch.md): a session that cannot
+vouch for the connection cannot vouch for what a pool would hand out next. The trade-off is real -
+a fully observed `COMMIT` followed by EOF is known success, and conservative classification turns
+it into a reported failure - but the refinement (a third receive outcome, terminal-aware session
+sequencing, richer handle state, pool success-path disposal) is a redesign of its own, not a
+rider on a classification fix.
+
 ## Consequences
 
 This is a breaking change to a public constructor: pattern matches, constructions and
