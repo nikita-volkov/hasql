@@ -188,7 +188,7 @@ use (Connection var) session =
     takeMVar var >>= \case
       Nothing -> do
         putMVar var Nothing
-        pure (Left (ConnectionUseError "The connection is no longer available"))
+        pure (Left (ConnectionUseError (LocalConnectionError "The connection is no longer available")))
       Just connectionState -> do
         (result, !newState) <-
           onException (unmask (Session.run session connectionState)) do

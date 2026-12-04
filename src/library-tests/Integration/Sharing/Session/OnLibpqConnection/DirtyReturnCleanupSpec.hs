@@ -37,7 +37,7 @@ spec = do
     describe "Reporting a connection error" do
       it "Gets the connection finished rather than repaired" \config -> do
         Scripts.onPreparableConnection config \connection -> do
-          result <- Connection.use connection (dirtyReturn (Errors.ConnectionUseError "Simulated failure"))
+          result <- Connection.use connection (dirtyReturn (Errors.ConnectionUseError (Errors.LocalConnectionError "Simulated failure")))
           case result of
             Left (Errors.ConnectionUseError _) -> pure ()
             _ -> expectationFailure ("Unexpected result: " <> show result)
